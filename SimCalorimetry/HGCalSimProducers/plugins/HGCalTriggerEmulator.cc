@@ -16,6 +16,7 @@
 #include "DataFormats/HGCalDigi/interface/HGCalRawDataDefinitions.h"
 #include "DataFormats/HGCalDigi/interface/HGCalTriggerDefinitions.h"
 
+#include "CondFormats/HGCalObjects/interface/HGCalCalibrationParameterHost.h"
 #include "DataFormats/HGCalDigi/interface/HGCalDigiHost.h"
 #include "DataFormats/HGCalDigi/interface/HGCalDigiTriggerHost.h"
 
@@ -50,6 +51,7 @@ private:
 
   // ----------member data ---------------------------
   const edm::EDGetTokenT<hgcaldigi::HGCalDigiHost> digisToken_;
+  const edm::ESGetToken<hgcalrechit::HGCalCalibParamHost, HGCalModuleConfigurationRcd> calibToken_;  
   edm::ESGetToken<HGCalDenseIndexInfoHost, HGCalDenseIndexInfoRcd> denseIndexInfoToken_;
   edm::ESGetToken<hgcal::HGCalMappingCellParamHost, HGCalElectronicsMappingRcd> cellToken_;
   edm::ESGetToken<HGCalMappingModuleIndexer, HGCalElectronicsMappingRcd> moduleIdxToken_;
@@ -72,6 +74,7 @@ private:
 //
 HGCalTriggerEmulator::HGCalTriggerEmulator(const edm::ParameterSet& iConfig)
     : digisToken_(consumes<hgcaldigi::HGCalDigiHost>(iConfig.getParameter<edm::InputTag>("src"))),
+      calibToken_(esConsumes(iConfig.getParameter<edm::ESInputTag>("calibSource"))),
       denseIndexInfoToken_(esConsumes()),
       cellToken_(esConsumes()),
       moduleIdxToken_(esConsumes()),
@@ -94,6 +97,9 @@ void HGCalTriggerEmulator::produce(edm::Event& iEvent, const edm::EventSetup& iS
   const auto& digis = iEvent.getHandle(digisToken_);
   const auto& digis_view = digis->const_view();
   int32_t ndigis = digis_view.metadata().size();
+
+  const auto& calib = iSetup.getData(calibToken_);
+  const auto& calib_view = calib.view();
 
   auto const& cellInfo = iSetup.getData(cellToken_);
   auto const& cellInfo_view = cellInfo.const_view();
@@ -181,6 +187,8 @@ void HGCalTriggerEmulator::produce(edm::Event& iEvent, const edm::EventSetup& iS
             uint32_t cellInfoIdx(denseIndexInfo_view.cellInfoIdx()[digi_idx]);
 
             auto digidaq = digis_view[digi_idx];
+            auto calibdaq = calib_view[digi_idx];
+
             uint16_t rocpin = cellInfo_view.rocpin()[cellInfoIdx];
             uint16_t roc = cellInfo_view.chip()[cellInfoIdx];
             uint16_t half = cellInfo_view.half()[cellInfoIdx];
@@ -199,11 +207,32 @@ void HGCalTriggerEmulator::produce(edm::Event& iEvent, const edm::EventSetup& iS
             uint16_t tot = digidaq.tot();
             uint8_t tctp = digidaq.tctp();
 
-            LogDebug("[HGCalTriggerEmulator]") << "\t rocpin " << rocpin << " chip " << roc << " TrLink " << TrLink << " TrCell " << TrCell << " TC " << absTC << std::endl;
-            LogDebug("[HGCalTriggerEmulator]") << "\t ihROC " << ihroc << " ROC" << roc << " Half " << half << " rocpin " << rocpin << " ch " << roc*72 + rocpin << " adc "<< adc <<std::endl;
+            // FIXME hack: reading directly from the calib collection instead of reading from trigger cfg json (still not there)
+            uint32_t adc_ped = calibdaq.ADC_ped();
+            uint32_t tot_lin = calibdaq.TOT_lin();
+            // uint32_t tot2adc = calibdaq.TOTtoADC();
+            // uint32_t tot_ped = calibdaq.TOT_ped();
+            // uint32_t tot_p0 = calibdaq.TOT_P0();
+            // uint32_t tot_p1 = calibdaq.TOT_P1();
+            // uint32_t tot_p2 = calibdaq.TOT_P2();
 
-            hData.setChAdc(rocpin%36, adc);
-            hData.setChTot(rocpin%36, tot);
+            bool isLin(tot > tot_lin);
+            bool isNotLin(!isLin);
+            // FIXME hack: passing directly the ped subtracted values
+            uint16_t adc1 = adc>adc_ped ? adc-adc_ped : 0;
+            uint32_t tot1 = tot; // FIXME implement something like below.
+            //uint32_t tot1 =  isLin * (tot2adc * (tot - tot_ped)) + isNotLin * (tot_p0 + tot_p1 * tot + tot_p2 * tot * tot);
+            
+            LogDebug("[HGCalTriggerEmulator]") << "\t rocpin " << rocpin << " chip " << roc << " TrLink " << TrLink << " TrCell " << TrCell << " TC " << absTC << std::endl;
+            LogDebug("[HGCalTriggerEmulator]") << "\t ihROC " << ihroc << " ROC" << roc << " Half " << half << " rocpin " << rocpin << " ch " << roc*72 + rocpin 
+                                               << "tctp " << uint32_t(tctp) << " adc "<< adc << " , adc_ped "<< adc_ped <<  " adc1 " << adc1 
+                                               << " tot " << tot << "\n"
+                                               // << " tot_lin " << tot_lin << " tot2adc " << tot2adc << " p0,p1,p2 " 
+                                              //  << tot_p0  <<"," << tot_p1 << "," << tot_p2 << " tot1 " << tot1 
+                                                << std::endl;
+            // FIXME hack: passing directly the ped subtracted values  
+            hData.setChAdc(rocpin%36, adc1); 
+            hData.setChTot(rocpin%36, tot1);
             hData.setChTctp(rocpin%36, tctp);
 
             SiTCToROCpin [absTC].push_back(roc*72 + rocpin);
@@ -298,7 +327,8 @@ void HGCalTriggerEmulator::endStream() {
 // ------------ method fills 'descriptions' with the allowed parameters for the module  ------------
 void HGCalTriggerEmulator::fillDescriptions(edm::ConfigurationDescriptions& descriptions) {
   edm::ParameterSetDescription desc;
-  desc.add<edm::InputTag>("src", edm::InputTag("hgcalDigi"));
+  desc.add<edm::InputTag>("src", edm::InputTag("hgcalDigis"));
+  desc.add("calibSource", edm::ESInputTag{});
   descriptions.add("hgcalEmulDigisTrigger", desc);
 }
 
